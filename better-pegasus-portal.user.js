@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Pegasus Portal
 // @namespace    better-pegasus-portal
-// @version      5.4.1
+// @version      5.4.2
 // @description  Pegasus 後台小工具：硬件相容性提示、關鍵字標籤、GP 計算、地址欄加高、快速印單與常用操作捷徑。
 // @author       better-pegasus-portal
 // @match        https://shop.pegasus.hk/*
@@ -92,23 +92,32 @@ function showPegasusToast(message) {
   }, 3000);
 }
 
-// 後台是 https，navigator.clipboard 通常可用；萬一被權限擋住就退回 execCommand。
+// 後台是 https，navigator.clipboard 通常可用；被權限擋住時退回 execCommand。
+function legacyCopyText(text) {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  const ok = document.execCommand("copy");
+  textarea.remove();
+  return ok;
+}
+
 async function copyTextToClipboard(text, okMessage, failMessage) {
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-    } else {
-      const textarea = document.createElement("textarea");
-      textarea.value = text;
-      textarea.setAttribute("readonly", "");
-      textarea.style.position = "fixed";
-      textarea.style.top = "-9999px";
-      textarea.style.opacity = "0";
-      document.body.appendChild(textarea);
-      textarea.select();
-      const ok = document.execCommand("copy");
-      textarea.remove();
-      if (!ok) throw new Error("execCommand copy failed");
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch (clipboardError) {
+        // 有 API 但被權限／使用者手勢擋住 → 還有一次機會
+        if (!legacyCopyText(text)) throw clipboardError;
+      }
+    } else if (!legacyCopyText(text)) {
+      throw new Error("execCommand copy failed");
     }
     showPegasusToast(okMessage);
   } catch (error) {
@@ -225,7 +234,9 @@ function addLeadTimeButtons() {
       e.preventDefault();
       e.stopPropagation();
 
-      const text = `#${orderNumber}\n${productName}\n貨號: ${partNumber}\n貨期?`;
+      // 訂單號在「付款建立」頁是沒有的；不要複製出「#null」
+      const prefix = orderNumber ? `#${orderNumber}\n` : "";
+      const text = `${prefix}${productName}\n貨號: ${partNumber}\n貨期?`;
 
       copyTextToClipboard(text, "已複製 Lead Time 查詢文字", "複製失敗，請手動複製");
     });
@@ -324,10 +335,6 @@ const CHIPSET_META = {
   B860: { platform: "Intel", socket: "LGA1851", ram: ["DDR5"] },
   Z890: { platform: "Intel", socket: "LGA1851", ram: ["DDR5"] },
 };
-
-const CHIPSET_PLATFORM = Object.fromEntries(
-  Object.entries(CHIPSET_META).map(([key, value]) => [key, value.platform]),
-);
 
 // 由 CHIPSET_META 自動產生「是否為主機板晶片組型號」的比對式，
 // 以後補晶片組只要動上面那張表，不會出現表與 regex 不同步的情況。
@@ -571,6 +578,18 @@ const GPU_PSU_RULES = [
     minPsu: 500,
     highCpuMin: 600,
   },
+  {
+    name: "Arc B580",
+    pattern: /ARC\s*B580/i,
+    minPsu: 600,
+    highCpuMin: 700,
+  },
+  {
+    name: "Arc B570",
+    pattern: /ARC\s*B570/i,
+    minPsu: 500,
+    highCpuMin: 600,
+  },
 
   // --- RX 6000 系列 ---
   {
@@ -659,8 +678,8 @@ function getSizeLevel(k) {
 function getPlatformFromKeyword(k) {
   const key = (k || "").trim();
   if (key === "AMD" || key === "Intel") return key;
-  if (CHIPSET_PLATFORM[key]) return CHIPSET_PLATFORM[key];
-  return null;
+  const chipset = CHIPSET_META[key];
+  return chipset ? chipset.platform : null;
 }
 
 function getChipsetInfoFromKeywords(keywords) {
@@ -703,24 +722,24 @@ function isSystemProduct(raw) {
     "工作站",
   ];
 
+  // 用 regex 而不是字串 includes：「wifi 6e」本身就包含「wifi 6」，
+  // 用字串會被算成兩個訊號，任何寫了 WiFi 6E 的主機板都會被誤判成整機。
   const mediumSignals = [
-    "windows 11",
-    "win11",
-    "wifi 6",
-    "wifi-6",
-    "wifi 6e",
-    "wifi-7",
-    "連鍵鼠",
-    "連滑鼠鍵盤",
-    "sff",
-    "tower",
+    /windows\s*11/i,
+    /win11/i,
+    /wifi\s*6e?/i,
+    /wifi-\s*7/i,
+    /連鍵鼠/,
+    /連滑鼠鍵盤/,
+    /\bsff\b/i,
+    /\btower\b/i,
   ];
 
   if (strongSignals.some((k) => text.includes(k))) {
     return true;
   }
 
-  const mediumHitCount = mediumSignals.filter((k) => text.includes(k)).length;
+  const mediumHitCount = mediumSignals.filter((re) => re.test(text)).length;
   return mediumHitCount >= 2;
 }
 
@@ -933,10 +952,19 @@ function isDisplayCardProduct(raw) {
   const hasGpuAccessory = isGpuAccessory(text);
   if (hasGpuAccessory) return false;
 
+  // 後台常把型號寫成「RTX5070Ti」「GTX1660」不帶空白，\bRTX\b 這種邊界抓不到，
+  // 所以再用「去掉空白與連字號」的版本測一次。
+  const compact = text.replace(/[\s-]+/g, "");
+
   return (
     /\bRTX\b/i.test(text) ||
     /\bGTX\b/i.test(text) ||
     /\bRX\s*\d{4}\b/i.test(text) ||
+    /\bArc\s*[AB]\d{3}\b/i.test(text) ||
+    /RTX\d{3,4}/i.test(compact) ||
+    /GTX\d{3,4}/i.test(compact) ||
+    /RX\d{4}/i.test(compact) ||
+    /Arc[AB]\d{3}/i.test(compact) ||
     /顯示卡/i.test(text) ||
     /graphics?\s*card/i.test(text) ||
     /\bVGA\b/i.test(text)
@@ -1087,7 +1115,8 @@ function fastCheckCompatibility(productRows) {
     const rowKeywords = row.keywords || [];
     const isMobo = isMotherboardProduct(row.raw);
     const isCase =
-      /機箱/i.test(row.raw) || rowKeywords.some((k) => k === "機箱");
+      /機箱|chassis|\bcase\b/i.test(row.raw) ||
+      rowKeywords.some((k) => k === "機箱");
 
     let maxRowSize = 0;
     let sizeName = "";
@@ -1199,19 +1228,6 @@ function fastCheckCompatibility(productRows) {
     }
 
     if (
-      boardRamTypes.length > 0 &&
-      orderRamTypes.length > 0 &&
-      boardRamTypes.some((type) => !orderRamTypes.includes(type)) &&
-      orderRamTypes.some((type) => !boardRamTypes.includes(type))
-    ) {
-      addIssue(
-        "memory",
-        `主機板 ${chipset.name} 標示 ${boardRamTypes.join("/")}，但訂單 RAM 為 ${orderRamTypes.join("/")}`,
-        [chipset.name, ...boardRamTypes, ...orderRamTypes],
-      );
-    }
-
-    if (
       chipset.ram &&
       orderRamTypes.length > 0 &&
       orderRamTypes.some((ramType) => !chipset.ram.includes(ramType))
@@ -1231,15 +1247,24 @@ function fastCheckCompatibility(productRows) {
         `${gpuInfo.name} 建議至少 ${gpuInfo.minPsu}W，但訂單電源為 ${psuInfo.wattage}W`,
         [gpuInfo.name],
       );
-    }
-
-    if (cpuInfo && cpuInfo.highEnd && psuInfo.wattage < gpuInfo.highCpuMin) {
+    } else if (
+      cpuInfo &&
+      cpuInfo.highEnd &&
+      psuInfo.wattage < gpuInfo.highCpuMin
+    ) {
       addIssue(
         "psu",
         `${gpuInfo.name} 搭配高階 CPU 建議至少 ${gpuInfo.highCpuMin}W，但訂單電源為 ${psuInfo.wattage}W`,
         [gpuInfo.name],
       );
     }
+  } else if (gpuInfo && !psuInfo) {
+    // 有顯卡但抓不到火牛瓦數（沒這行、或品名沒有瓦數）→ 明說，不要靜默放過
+    addIssue(
+      "psu",
+      `偵測到顯卡 ${gpuInfo.name}，但找不到可辨識瓦數的火牛，請人工確認電源是否足夠（建議至少 ${gpuInfo.minPsu}W）。`,
+      [gpuInfo.name],
+    );
   }
 
   // --- 4.1 檢查不到就必須說出來（靜默通過比誤報更危險） ---
@@ -1280,22 +1305,19 @@ function fastCheckCompatibility(productRows) {
     );
   }
 
+  // 硬性問題（平台／記憶體／尺寸／服務）用紅色，只提醒（電源／背插）用黃色。
+  // 這裡算一次，呼叫端直接用 result.tone，不必自己再判斷一次。
+  const isHardIssue = Object.keys(issueGroups).some(
+    (group) => HARD_GROUPS.has(group) && issueGroups[group].length > 0,
+  );
   const hasAnyIssue = Object.values(issueGroups).some((arr) => arr.length > 0);
 
-  if (hasAnyIssue) {
-    return {
-      ok: false,
-      message: formatCompatibilityMessage(issueGroups),
-      groups: issueGroups,
-      tagTones,
-    };
-  }
-
   return {
-    ok: true,
-    message: "",
+    ok: !hasAnyIssue,
+    message: hasAnyIssue ? formatCompatibilityMessage(issueGroups) : "",
     groups: issueGroups,
     tagTones,
+    tone: isHardIssue ? "danger" : "warning",
   };
 }
 
@@ -1333,7 +1355,12 @@ function showTimedWarningBox(className, message, tone, top) {
   }
 
   const key = `${window.location.pathname}::${tone}::${message}`;
-  if (state.lastMessage === key) return;
+  if (state.lastMessage === key) {
+    // 同一則訊息不重繪，但位置上層（相容性警告）可能剛出現／消失，
+    // 所以每次都要把 top 校正回來，否則會一直被壓在下層。
+    if (box) box.style.top = `${top}px`;
+    return;
+  }
   state.lastMessage = key;
 
   if (!box) {
@@ -1413,41 +1440,10 @@ const KEYWORD_DEFS = [
   "AMD",
   "Intel",
 
-  "A520",
-  "A620",
-  "B450",
-  "B550",
-  "X570",
-  "B650",
-  "B650E",
-  "B840",
-  "B850",
-  "X670",
-  "X670E",
-  "X870",
-  "X870E",
+  ...Object.keys(CHIPSET_META),
 
-  "H510",
-  "H610",
-  "H770",
-  "H810",
-  "B660",
-  "B760",
-  "B860",
-  "Z690",
-  "Z790",
-  "Z890",
-
-  "RTX 5090",
-  "RTX 5080",
-  "RTX 5070 Ti",
-  "RTX 5070",
-  "RTX 5060 Ti",
-  "RTX 5060",
-  "RX 9070 XT",
-  "RX 9070 GRE",
-  "RX 9070",
-  "RX 9060 XT",
+  // 顯示卡關鍵字直接由瓦數表產生，表裡加一張卡標籤就會跟著出現（不再手抄）。
+  ...GPU_PSU_RULES.map((rule) => rule.name.split("/")[0].trim()),
 
   "E-ATX",
   "ATX 3.1",
@@ -1505,8 +1501,22 @@ function extractKeywordsForProduct(rawValue) {
     re.test(cleanValue),
   ).map(({ key }) => key);
 
+  // 短的關鍵字若被長的包含就丟掉（RTX 5070 之於 RTX 5070 Ti）。
+  // 尺寸代號例外：機箱寫「ATX / M-ATX / ITX」是「都支援」，若把 ATX 丟掉就會
+  // 誤報 ATX 主機板裝不進這個機箱。但「M-ATX 機箱」裡的 ATX 只是字串的一部分
+  // （前面是連字號），所以還要求它在原文裡是獨立出現的。
+  const SIZE_KEY_RE =
+    /^(?:E-ATX|ATX|M-ATX|MATX|Micro-ATX|MicroATX|ITX|Mini-ITX)$/i;
+  const isStandaloneSize = (key) => {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?:^|[^A-Za-z-])${escaped}(?![A-Za-z-])`, "i").test(
+      cleanValue,
+    );
+  };
   const matches = tempMatches.filter(
-    (key) => !tempMatches.some((other) => other !== key && other.includes(key)),
+    (key) =>
+      !tempMatches.some((other) => other !== key && other.includes(key)) ||
+      (SIZE_KEY_RE.test((key || "").trim()) && isStandaloneSize(key)),
   );
 
   let normalizedMatches = matches;
@@ -1540,11 +1550,8 @@ function extractKeywordsForProduct(rawValue) {
     );
   }
 
-  // 尺寸關鍵字有包含關係：M-ATX / E-ATX 也會命中 "ATX"，
-  // 保留較具體的那個（否則機箱會被當成 ATX，尺寸檢查就失效）。
-  if (normalizedMatches.some((k) => k === "M-ATX" || k === "E-ATX")) {
-    normalizedMatches = normalizedMatches.filter((k) => k !== "ATX");
-  }
+  // 尺寸關鍵字有包含關係（M-ATX / E-ATX 也含 "ATX"）已由上面的 includes
+  // 過濾處理掉，這裡不必再補一次。
 
   return [
     ...new Set(normalizedMatches.map((k) => (k || "").trim()).filter(Boolean)),
@@ -1583,19 +1590,7 @@ function highlightKeywords() {
     tagTones = result.tagTones || new Map();
 
     if (result && !result.ok) {
-      const hasHardIssue =
-        (result.groups.platform || []).length > 0 ||
-        (result.groups.memory || []).length > 0 ||
-        (result.groups.size || []).length > 0 ||
-        (result.groups.service || []).length > 0;
-
-      const hasPsuOrBtfOnly =
-        !hasHardIssue &&
-        ((result.groups.psu || []).length > 0 ||
-          (result.groups.btf || []).length > 0);
-
-      const tone = hasPsuOrBtfOnly ? "warning" : "danger";
-      showCompatibilityWarning30s(result.message, tone);
+      showCompatibilityWarning30s(result.message, result.tone);
     } else {
       showCompatibilityWarning30s("");
     }
@@ -1871,7 +1866,20 @@ function getNumericValue(input) {
 }
 
 function initGPWithInputs(total, fee, cost) {
-  // 每次 init 也重建，避免舊頁面留下的 listener / 位置
+  // 同一組輸入就沿用舊的標籤（每次 mutation 都重建會閃爍，也會重複註冊位置更新）
+  if (
+    activeGP &&
+    activeGP.total === total &&
+    activeGP.fee === fee &&
+    activeGP.cost === cost &&
+    activeGP.container &&
+    activeGP.container.isConnected
+  ) {
+    activeGP.updatePosition();
+    activeGP.updateValues();
+    return;
+  }
+
   teardownGP();
 
   const gpContainer = document.createElement("div");
@@ -1939,6 +1947,7 @@ function initGPWithInputs(total, fee, cost) {
     cost,
     container: gpContainer,
     updateValues,
+    updatePosition,
     onInput,
     unregisterPosition: registerPositionUpdater(updatePosition),
   };
@@ -2096,7 +2105,6 @@ function teardownTransportMenu() {
   // 還原被我們藏起來的站方按鈕
   state.hiddenButtons.forEach((btn) => {
     btn.style.display = "";
-    delete btn.dataset.bppTransportHidden;
   });
 }
 
@@ -2159,7 +2167,6 @@ function setupTransportMoreMenu() {
   // 不搬動站方節點（會破壞框架 diff）：原地隱藏，選單內放 clone，
   // click 時再呼叫原按鈕，站方 handler 照常執行。
   transportBtns.forEach((original) => {
-    original.dataset.bppTransportHidden = "true";
     original.style.display = "none";
     hiddenButtons.push(original);
 
@@ -2216,19 +2223,62 @@ function setupTransportMoreMenu() {
 
 // ---------- 付款方式：常用按鈕（下拉選單仍保留作為其他選項） ----------
 
+// value 是舊版後台用的值；aliases 是實際選項文字（中英都放），後台改字也接得住。
 const QUICK_PAYMENT_METHODS = [
-  { value: "CASH", label: "CASH" },
-  { value: "BANK_IN", label: "Bank In" },
-  { value: "CREDIT_CARD", label: "Credit Card" },
-  { value: "HSBC_PAYME", label: "PayMe" },
-  { value: "WECHAT_PAY", label: "WeChat Pay" },
-  { value: "ALIPAY_HK", label: "Alipay HK" },
-  { value: "OCTOPUS", label: "八達通" },
+  { value: "CASH", label: "CASH", aliases: ["門市現金", "現金"] },
+  { value: "BANK_IN", label: "Bank In", aliases: ["本地銀行轉帳", "銀行轉帳"] },
+  { value: "CREDIT_CARD", label: "Credit Card", aliases: ["信用卡"] },
+  { value: "HSBC_PAYME", label: "PayMe", aliases: ["HSBC PayMe", "PayMe HK"] },
+  { value: "WECHAT_PAY", label: "WeChat Pay", aliases: ["WeChat Pay HK", "WeChat Pay"] },
+  { value: "ALIPAY_HK", label: "Alipay HK", aliases: ["AliPay HK", "Alipay HK"] },
+  { value: "OCTOPUS", label: "八達通", aliases: ["OCTOPUS"] },
 ];
 
+// 正式後台的付款方式 select 是 id="paymentMethod"（camelCase），
+// 舊版寫的是 "payment-method"，兩種都接，再不行就用選項內容認。
+function findPaymentSelect() {
+  const direct = document.querySelector(
+    "#paymentMethod, select#payment-method, select[name='paymentMethod'], select[name='payment-method']"
+  );
+  if (direct) return direct;
+  return (
+    Array.from(document.querySelectorAll("select")).find((el) =>
+      Array.from(el.options).some(
+        (o) =>
+          /^(CASH|BANK_IN|CREDIT_CARD|ALIPAY_HK|WECHAT_PAY|OCTOPUS|HSBC_PAYME)$/i.test(o.value) ||
+          /信用卡|Alipay|WeChat|PayMe|八達通|銀行轉帳/i.test(o.textContent || "")
+      )
+    ) || null
+  );
+}
+
+// 選項的 value 可能隨後台版本改動：先比 value，再比選項文字（含中英別名）。
+function findPaymentOption(select, { value, label, aliases }) {
+  const opts = Array.from(select.options);
+  const norm = (s) => String(s || "").trim().toLowerCase();
+  const byValue = opts.find((o) => o.value === value);
+  if (byValue) return byValue;
+
+  const wanted = [label].concat(aliases || []).map(norm).filter(Boolean);
+  const texts = opts.map((o) => ({ o, t: norm(o.textContent) }));
+
+  const exact = texts.find(({ t }) => wanted.includes(t));
+  if (exact) return exact.o;
+
+  const partial = texts.find(({ t }) => wanted.some((w) => t.includes(w)));
+  return partial ? partial.o : null;
+}
+
 function addPaymentMethodQuickButtons() {
-  const select = document.querySelector("select#payment-method");
-  if (!select || select.dataset.bppQuickButtons) return;
+  const select = findPaymentSelect();
+  if (!select) return;
+
+  // 守衛看的是「按鈕列還在不在」，而不是 select 上的旗標：
+  // 框架若把按鈕列砍掉但留下 select，旗標會讓按鈕永遠回不來。
+  const prev = select.previousElementSibling;
+  if (prev && prev.classList.contains("bpp-payment-quick-buttons")) return;
+  const staleRow = document.querySelector(".bpp-payment-quick-buttons");
+  if (staleRow) staleRow.remove();
 
   const row = document.createElement("div");
   row.className = "bpp-payment-quick-buttons";
@@ -2245,14 +2295,14 @@ function addPaymentMethodQuickButtons() {
     });
   }
 
-  QUICK_PAYMENT_METHODS.forEach(({ value, label }) => {
-    const option = Array.from(select.options).find((opt) => opt.value === value);
+  QUICK_PAYMENT_METHODS.forEach((method) => {
+    const option = findPaymentOption(select, method);
     if (!option || option.disabled) return;
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.textContent = label;
-    btn.dataset.value = value;
+    btn.textContent = method.label;
+    btn.dataset.value = option.value;
     btn.style.padding = "6px 12px";
     btn.style.border = "1px solid #ccc";
     btn.style.borderRadius = "4px";
@@ -2260,7 +2310,7 @@ function addPaymentMethodQuickButtons() {
     btn.style.fontSize = "13px";
 
     btn.addEventListener("click", () => {
-      select.value = value;
+      select.value = option.value;
       select.dispatchEvent(new Event("change", { bubbles: true }));
       select.dispatchEvent(new Event("input", { bubbles: true }));
       refreshActiveState();
@@ -2274,7 +2324,6 @@ function addPaymentMethodQuickButtons() {
   select.insertAdjacentElement("beforebegin", row);
   select.addEventListener("change", refreshActiveState);
   refreshActiveState();
-  select.dataset.bppQuickButtons = "true";
 }
 
 // ---------- 地址旁：複製「訂單號 + 區域/地區/分區/地址」 ----------
@@ -2457,9 +2506,6 @@ function cleanupInjectedUI() {
     el.style.removeProperty("font-size");
   });
 
-  document.querySelectorAll("[data-bpp-quick-buttons]").forEach((el) => {
-    delete el.dataset.bppQuickButtons;
-  });
   document.querySelectorAll("[data-width-adjusted]").forEach((el) => {
     delete el.dataset.widthAdjusted;
   });
@@ -2486,10 +2532,9 @@ function isOrderDetailUrl() {
 }
 
 function shouldRunOnThisUrl() {
-  const { pathname } = window.location;
   return (
-    /^\/portal\/orders\/\d+\/?$/.test(pathname) ||
-    /^\/portal\/payments\/create\/?$/.test(pathname)
+    isOrderDetailUrl() ||
+    /^\/portal\/payments\/create\/?$/.test(window.location.pathname)
   );
 }
 
@@ -2498,18 +2543,10 @@ function isOurNode(node) {
   if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
 
   const classes = ["pegasus-", "bpp-", "transport-more-btn", "transport-more-menu", "quick-invoice-btn", "quick-packingslip-btn", "highlight-overlay", "gp-display"];
-  if (
-    classes.some(
-      (cls) =>
-        node.classList.contains(cls) ||
-        Array.from(node.classList).some((name) => name.startsWith(cls)),
-    )
-  ) {
-    return true;
-  }
-
-  return Array.from(node.classList).some(
-    (cls) => cls.startsWith("pegasus-") || cls.startsWith("bpp-"),
+  return classes.some(
+    (cls) =>
+      node.classList.contains(cls) ||
+      Array.from(node.classList).some((name) => name.startsWith(cls)),
   );
 }
 
