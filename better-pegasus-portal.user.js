@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Pegasus Portal
 // @namespace    better-pegasus-portal
-// @version      5.4.2
+// @version      5.4.3
 // @description  Pegasus 後台小工具：硬件相容性提示、關鍵字標籤、GP 計算、地址欄加高、快速印單與常用操作捷徑。
 // @author       better-pegasus-portal
 // @match        https://shop.pegasus.hk/*
@@ -1094,15 +1094,36 @@ function fastCheckCompatibility(productRows) {
   }
 
   // --- 3. 服務與優惠衝突檢查 ---
-  const hasServiceBasic = uniqueKeywords.has("Pegasus Basic");
-  const hasServicePremium = uniqueKeywords.has("Pegasus Premium");
-  const hasNetPartsDiscount = uniqueKeywords.has("全套淨零件");
+  // 實際品名：
+  //   「Pegasus Basic - 組裝電腦，五年免費自攜檢查」
+  //   「Pegasus Premium - 完整燒機測試，首年上門收機檢查，五年免費自攜檢查」
+  //   「【不含組裝服務】全套主機淨零件即減 $250 (最少 7 件)」
+  // 舊版只比對寫死的「全套淨零件」關鍵字，抓不到「全套主機淨零件」，
+  // 所以這條規則在真實訂單上從來沒觸發過；改成直接看產品名。
+  const ASSEMBLY_SERVICE_RE = /pegasus\s*(?:basic|premium)/i;
+  const NET_PARTS_PROMO_RE = /不含組裝服務|淨零件/i;
 
-  if ((hasServiceBasic || hasServicePremium) && hasNetPartsDiscount) {
-    addIssue("service", "「組裝/燒機服務」與「全套淨零件優惠」不可同時使用", [
-      hasServiceBasic ? "Pegasus Basic" : "Pegasus Premium",
-      "全套淨零件",
-    ]);
+  const assemblyRows = filteredRows.filter((row) =>
+    ASSEMBLY_SERVICE_RE.test(row.raw || ""),
+  );
+  const netPartsRows = filteredRows.filter((row) =>
+    NET_PARTS_PROMO_RE.test(row.raw || ""),
+  );
+
+  if (assemblyRows.length > 0 && netPartsRows.length > 0) {
+    const serviceNames = [];
+    assemblyRows.forEach((row) => {
+      const name = /pegasus\s*premium/i.test(row.raw)
+        ? "Pegasus Premium"
+        : "Pegasus Basic";
+      if (!serviceNames.includes(name)) serviceNames.push(name);
+    });
+
+    addIssue(
+      "service",
+      `「${serviceNames.join(" / ")}（組裝／燒機服務）」與「不含組裝服務的淨零件優惠」不可同時使用，請二選一。`,
+      [...serviceNames, "不含組裝服務"],
+    );
   }
 
   // --- 4. 主機板與機箱尺寸檢查 ---
@@ -1463,6 +1484,10 @@ const KEYWORD_DEFS = [
   "Pegasus Basic",
   "Pegasus Premium",
   "全套淨零件",
+  // 後台優惠品名寫的是「【不含組裝服務】全套主機淨零件即減 $250 (最少 7 件)」，
+  // 「全套淨零件」這種縮寫抓不到它，所以要另外收「不含組裝服務」與「淨零件」。
+  "不含組裝服務",
+  "淨零件",
   "SFX",
   "SFX-L",
 
@@ -1884,26 +1909,37 @@ function initGPWithInputs(total, fee, cost) {
 
   const gpContainer = document.createElement("div");
   gpContainer.className = "gp-display";
-  gpContainer.style.position = "absolute";
-  gpContainer.style.fontWeight = "bold";
-  gpContainer.style.fontSize = "14px";
+  // 跟著版面排（不浮在頁面上）：插在 GP 欄位後面，寬度不夠就自然換行，
+  // 不會再壓住「總額 / 附加費」那些輸入框。
+  gpContainer.style.position = "static";
+  gpContainer.style.display = "inline-flex";
+  gpContainer.style.alignItems = "center";
+  gpContainer.style.alignSelf = "center";
+  gpContainer.style.flex = "0 0 auto";
+  gpContainer.style.maxWidth = "100%";
+  gpContainer.style.marginLeft = "2px";
+  gpContainer.style.whiteSpace = "nowrap";
+  gpContainer.style.fontWeight = "600";
+  gpContainer.style.fontSize = "12px";
+  gpContainer.style.lineHeight = "1.6";
   gpContainer.style.background = "#f9f9f9";
   gpContainer.style.padding = "2px 6px";
   gpContainer.style.borderRadius = "4px";
   gpContainer.style.boxShadow = "0 0 3px rgba(0,0,0,0.15)";
   gpContainer.innerHTML =
     'GP：<span class="gp-value">0.0</span> ｜1% low：<span class="gp-low1">0.0</span> ｜2% low：<span class="gp-low2">0.0</span>';
-  document.body.appendChild(gpContainer);
 
   const gpInput = findInputByExactLabel("GP");
 
+  // 掛在 GP 欄位（label+input 那個 div）後面；找不到 GP 欄位就退而掛在總額欄位後面。
   function updatePosition() {
     const anchor = gpInput && gpInput.isConnected ? gpInput : total;
     if (!anchor || !anchor.isConnected) return;
 
-    const rect = anchor.getBoundingClientRect();
-    gpContainer.style.left = `${rect.right + window.scrollX + 10}px`;
-    gpContainer.style.top = `${rect.top + window.scrollY}px`;
+    const field = anchor.closest("div") || anchor;
+    if (gpContainer.previousElementSibling !== field) {
+      field.insertAdjacentElement("afterend", gpContainer);
+    }
   }
 
   function updateValues() {
@@ -2270,6 +2306,13 @@ function findPaymentOption(select, { value, label, aliases }) {
 }
 
 function addPaymentMethodQuickButtons() {
+  // 只掛在付款頁；訂單頁的「付款方式」欄保持原樣
+  if (!isPaymentPageUrl()) {
+    const stale = document.querySelector(".bpp-payment-quick-buttons");
+    if (stale) stale.remove();
+    return;
+  }
+
   const select = findPaymentSelect();
   if (!select) return;
 
@@ -2469,7 +2512,7 @@ function initModules() {
   runStep("colorOrderHeaderTitle", colorOrderHeaderTitle);
   runStep("addQuickInvoiceButton", addQuickInvoiceButton);
   runStep("setupTransportMoreMenu", setupTransportMoreMenu);
-  runStep("addPaymentMethodQuickButtons", addPaymentMethodQuickButtons);
+  if (isPaymentPageUrl()) runStep("addPaymentMethodQuickButtons", addPaymentMethodQuickButtons);
   runStep("addAddressCopyButton", addAddressCopyButton);
   runStep("expandAddressField", expandAddressField);
 }
@@ -2536,6 +2579,11 @@ function shouldRunOnThisUrl() {
     isOrderDetailUrl() ||
     /^\/portal\/payments\/create\/?$/.test(window.location.pathname)
   );
+}
+
+// 常用付款方式按鈕只在「付款」頁面出現（訂單頁的付款方式欄不加）
+function isPaymentPageUrl() {
+  return /^\/portal\/payments\//.test(window.location.pathname);
 }
 
 // 我們自己建立的節點也不應觸發 observer 重跑（否則會無限迴圈）
