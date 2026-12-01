@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Pegasus Portal
 // @namespace    better-pegasus-portal
-// @version      5.4.4
+// @version      5.4.5
 // @description  Pegasus 後台小工具：硬件相容性提示、關鍵字標籤、GP 計算、地址欄加高、快速印單與常用操作捷徑。
 // @author       better-pegasus-portal
 // @match        https://shop.pegasus.hk/*
@@ -1837,6 +1837,27 @@ function findInputByExactLabel(labelText) {
   return input && input.isConnected ? input : null;
 }
 
+// 真實後台的 GP 欄位是 <div>GP<input type="text"></div>：input 不是 number，
+// 所以根本不會被 buildLabelInputIndex() 收進索引，findInputByExactLabel("GP") 永遠 null。
+// 這裡補一條專用 finder：找「父層自己的文字剛好是 GP」的 input（不限 type）。
+function findGPInput() {
+  const viaIndex = findInputByExactLabel("GP");
+  if (viaIndex) return viaIndex;
+
+  const inputs = document.querySelectorAll("input");
+  for (const input of inputs) {
+    const parent = input.parentElement;
+    if (!parent) continue;
+
+    let ownText = "";
+    parent.childNodes.forEach((node) => {
+      if (node.nodeType === Node.TEXT_NODE) ownText += node.nodeValue;
+    });
+    if (ownText.trim() === "GP") return input;
+  }
+  return null;
+}
+
 function adjustInputWidths() {
   buildLabelInputIndex();
   INPUT_LABELS.forEach((label) => {
@@ -1913,7 +1934,7 @@ function initGPWithInputs(total, fee, cost) {
   gpContainer.innerHTML =
     'GP：<span class="gp-value">0.0</span> ｜1% low：<span class="gp-low1">0.0</span> ｜2% low：<span class="gp-low2">0.0</span>';
 
-  const gpInput = findInputByExactLabel("GP");
+  const gpInput = findGPInput();
 
   // 掛在 GP 欄位（label+input 那個 div）後面；找不到 GP 欄位就退而掛在總額欄位後面。
   function updatePosition() {
