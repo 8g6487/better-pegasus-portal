@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Pegasus Portal
 // @namespace    better-pegasus-portal
-// @version      5.4.3
+// @version      5.4.4
 // @description  Pegasus 後台小工具：硬件相容性提示、關鍵字標籤、GP 計算、地址欄加高、快速印單與常用操作捷徑。
 // @author       better-pegasus-portal
 // @match        https://shop.pegasus.hk/*
@@ -24,22 +24,6 @@
  */
 (function () {"use strict";
 
-// ---------- 設定：印單 API 位址 ----------
-// 公開版刻意不寫死公司內部位址。每台機器第一次使用時，在 shop.pegasus.hk 的
-// console 執行一次（會存在該網域的 localStorage，之後自動生效）：
-//   localStorage.setItem("bpp-api-base", "https://你的印單服務網址")
-// 未設定時「快速印單 / 快速包裝單」按鈕不會出現。
-const API_BASE_STORAGE_KEY = "bpp-api-base";
-
-function getApiBase() {
-  try {
-    const value = (localStorage.getItem(API_BASE_STORAGE_KEY) || "").trim();
-    if (value) return value.replace(/\/+$/, "");
-  } catch (e) {
-    /* localStorage 被封鎖時視為未設定 */
-  }
-  return "";
-}
 
 // ---------- 共用：右上角 Toast 通知 ----------
 
@@ -2031,94 +2015,6 @@ function colorOrderHeaderTitle() {
   title.style.color = "#9400d3";
 }
 
-// ---------- 單據旁邊：快速印單 / 包裝單按鈕 ----------
-
-function addQuickInvoiceButton() {
-  if (!isOrderDetailUrl()) return;
-
-  const orderId = getOrderId();
-  if (!orderId) return;
-
-  const footer = document.querySelector("footer");
-  if (!footer) return;
-
-  const apiBase = getApiBase();
-
-  // 未設定 API 位址：不顯示按鈕（公開版不含公司內部位址），只提示一次
-  if (!apiBase) {
-    footer
-      .querySelectorAll(".quick-invoice-btn, .quick-packingslip-btn")
-      .forEach((el) => el.remove());
-
-    if (!window.__bppApiHintShown) {
-      window.__bppApiHintShown = true;
-      console.info(
-        "[Better Pegasus Portal] 未設定印單 API 位址，快速印單／包裝單按鈕已停用。\n" +
-          "設定方式（在 shop.pegasus.hk 的 console 執行一次）:\n" +
-          `localStorage.setItem("${API_BASE_STORAGE_KEY}", "https://你的印單服務網址")`,
-      );
-    }
-    return;
-  }
-
-  const buttons = Array.from(footer.querySelectorAll("button"));
-  const docBtn = buttons.find((b) => b.textContent.trim() === "單據");
-
-  // 兩個按鈕各自獨立守衛：即使「單據」不存在，包裝單按鈕也照樣補上。
-  // 網址一律在「按下時」才用當下訂單號組出來，避免 SPA 換單後按鈕還指向上一張單。
-  if (docBtn) {
-    docBtn.style.marginRight = "8px";
-
-    const existingInvoice = footer.querySelector(".quick-invoice-btn");
-    if (!existingInvoice || existingInvoice.dataset.orderId !== orderId) {
-      if (existingInvoice) existingInvoice.remove();
-
-      const quickBtn = document.createElement("button");
-      quickBtn.type = "button";
-      quickBtn.className = "btn quick-invoice-btn";
-      quickBtn.textContent = "快速印單";
-      quickBtn.dataset.orderId = orderId;
-      quickBtn.addEventListener("click", () => {
-        const id = getOrderId() || quickBtn.dataset.orderId;
-        if (!id) return;
-        window.open(
-          `${getApiBase()}/portal/orders/${id}/invoice`,
-          "_blank",
-          "noopener",
-        );
-      });
-
-      docBtn.insertAdjacentElement("afterend", quickBtn);
-    }
-  }
-
-  const packingBtn = buttons.find((b) => b.textContent.trim() === "包裝單");
-  if (!packingBtn) return;
-
-  const existingPack = footer.querySelector(".quick-packingslip-btn");
-  if (existingPack && existingPack.dataset.orderId === orderId) return;
-  if (existingPack) existingPack.remove();
-
-  const quickpackingslipBtn = document.createElement("button");
-  quickpackingslipBtn.type = "button";
-  quickpackingslipBtn.className =
-    packingBtn.className + " quick-packingslip-btn";
-  quickpackingslipBtn.textContent = "快速包裝單";
-  quickpackingslipBtn.style.marginLeft = "8px";
-  quickpackingslipBtn.dataset.orderId = orderId;
-
-  quickpackingslipBtn.addEventListener("click", () => {
-    const id = getOrderId() || quickpackingslipBtn.dataset.orderId;
-    if (!id) return;
-    window.open(
-      `${getApiBase()}/portal/orders/${id}/packingslip`,
-      "_blank",
-      "noopener",
-    );
-  });
-
-  packingBtn.insertAdjacentElement("afterend", quickpackingslipBtn);
-}
 
 // ---------- 運輸按鈕：「運輸」收合在包裝單右邊（選單向上顯示） ----------
 
@@ -2510,7 +2406,6 @@ function initModules() {
   runStep("adjustInputWidths", adjustInputWidths);
   if (isOrderDetailUrl()) runStep("setupGP", setupGP);
   runStep("colorOrderHeaderTitle", colorOrderHeaderTitle);
-  runStep("addQuickInvoiceButton", addQuickInvoiceButton);
   runStep("setupTransportMoreMenu", setupTransportMoreMenu);
   if (isPaymentPageUrl()) runStep("addPaymentMethodQuickButtons", addPaymentMethodQuickButtons);
   runStep("addAddressCopyButton", addAddressCopyButton);
@@ -2531,7 +2426,7 @@ function cleanupInjectedUI() {
 
   document
     .querySelectorAll(
-      ".pegasus-compat-warning, .pegasus-payment-warning, .bpp-payment-quick-buttons, .pegasus-copy-address-btn, .quick-invoice-btn, .quick-packingslip-btn, .bpp-address-textarea",
+      ".pegasus-compat-warning, .pegasus-payment-warning, .bpp-payment-quick-buttons, .pegasus-copy-address-btn, .bpp-address-textarea",
     )
     .forEach((el) => el.remove());
 
@@ -2590,7 +2485,7 @@ function isPaymentPageUrl() {
 function isOurNode(node) {
   if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
 
-  const classes = ["pegasus-", "bpp-", "transport-more-btn", "transport-more-menu", "quick-invoice-btn", "quick-packingslip-btn", "highlight-overlay", "gp-display"];
+  const classes = ["pegasus-", "bpp-", "transport-more-btn", "transport-more-menu", "highlight-overlay", "gp-display"];
   return classes.some(
     (cls) =>
       node.classList.contains(cls) ||
@@ -2642,5 +2537,4 @@ const observer = new MutationObserver((mutations) => {
 });
 
 observer.observe(document.body, { childList: true, subtree: true });
-runInit();
-})();
+runInit();})();
