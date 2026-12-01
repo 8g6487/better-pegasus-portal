@@ -1,6 +1,6 @@
 # Better Pegasus Portal（Tampermonkey 版）
 
-Pegasus 後台（`shop.pegasus.hk`）的小工具，原本是 Chrome 擴充，現在打包成單一使用者腳本，可自動更新。
+Pegasus 的小工具
 
 ## 安裝
 
