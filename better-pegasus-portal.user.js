@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Pegasus Portal
 // @namespace    better-pegasus-portal
-// @version      5.4.5
+// @version      5.4.6
 // @description  Pegasus 後台小工具：硬件相容性提示、關鍵字標籤、GP 計算、地址欄加高、快速印單與常用操作捷徑。
 // @author       better-pegasus-portal
 // @match        https://shop.pegasus.hk/*
@@ -802,8 +802,18 @@ function isGpuAccessory(raw) {
   return GPU_ACCESSORY_RE.test((raw || "").replace(/\s+/g, " "));
 }
 
+// 官網品名常夾註冊商標符號（RTX™ 5060、GTX® 1660），會讓「型號緊接數字」的規則
+// （/RTX\s*5060/）失配——明明收錄了這張卡卻被當成「未收錄」。比對前先把商標符號
+// 換成空白，保留原本的單字邊界。
+function stripTrademark(raw) {
+  return String(raw || "")
+    .replace(/[™®©℠]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function parseGpuInfo(raw) {
-  const text = (raw || "").replace(/\s+/g, " ").trim();
+  const text = stripTrademark(raw);
   if (!text) return null;
   if (isGpuAccessory(text)) return null;
 
@@ -930,7 +940,7 @@ function isPsuProduct(raw) {
 }
 
 function isDisplayCardProduct(raw) {
-  const text = (raw || "").replace(/\s+/g, " ").trim();
+  const text = stripTrademark(raw);
   if (!text) return false;
 
   const hasGpuAccessory = isGpuAccessory(text);
@@ -1504,7 +1514,7 @@ function maskNonProductBrands(rawValue) {
 }
 
 function extractKeywordsForProduct(rawValue) {
-  const cleanValue = maskNonProductBrands(rawValue);
+  const cleanValue = stripTrademark(maskNonProductBrands(rawValue));
 
   const tempMatches = KEYWORD_MATCHERS.filter(({ re }) =>
     re.test(cleanValue),
