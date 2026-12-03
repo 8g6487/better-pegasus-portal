@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Pegasus Portal
 // @namespace    better-pegasus-portal
-// @version      5.4.6
+// @version      5.4.7
 // @description  Pegasus 後台小工具：硬件相容性提示、關鍵字標籤、GP 計算、地址欄加高、快速印單與常用操作捷徑。
 // @author       better-pegasus-portal
 // @match        https://shop.pegasus.hk/*
@@ -138,9 +138,27 @@ window.addEventListener("resize", schedulePositionUpdate);
 
 // ---------- 一般：高亮負數庫存 ----------
 
+// 「庫存 : -1」才算負數庫存；「代理庫存」與「落貨時庫存」不上色
+const STOCK_SEGMENT_SOURCE = "([^\\s:：|｜]{0,4})庫存\\s*[:：]\\s*(-?\\d+(?:\\.\\d+)?)";
+
+function findNegativeStockMatch(text) {
+  const re = new RegExp(STOCK_SEGMENT_SOURCE, "g");
+  const source = String(text || "");
+  let match;
+  while ((match = re.exec(source))) {
+    const label = match[1] || "";
+    if (label.includes("落貨時") || label.includes("代理")) continue;
+    if (Number(match[2]) < 0) return match;
+  }
+  return null;
+}
+
 function highlightNegativeStock() {
   document.querySelectorAll("p:not(.pegasus-highlighted)").forEach((p) => {
-    if (!/庫存\s*[:：]\s*-/.test(p.textContent)) return;
+    const text = p.textContent || "";
+    if (!findNegativeStockMatch(text)) return;
+    // 同一個元素裡混著「落貨時庫存 / 代理庫存」時不上色，避免連它們一起標記
+    if (/落貨時|代理/.test(text)) return;
     p.classList.add("pegasus-highlighted");
     p.style.setProperty("background", "orange", "important");
     p.style.setProperty("color", "red", "important");
@@ -181,7 +199,7 @@ function addLeadTimeButtons() {
 
   document.querySelectorAll(".product-list tr").forEach((tr) => {
     const negativeP = Array.from(tr.querySelectorAll("td.name p")).find((p) =>
-      /庫存\s*[:：]\s*-/.test(p.textContent),
+      findNegativeStockMatch(p.textContent),
     );
 
     if (!negativeP) return;
