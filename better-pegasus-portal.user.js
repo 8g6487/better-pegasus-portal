@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Pegasus Portal
 // @namespace    better-pegasus-portal
-// @version      5.4.8
+// @version      5.4.9
 // @description  Pegasus 後台小工具：硬件相容性提示、關鍵字標籤、GP 計算、地址欄加高、快速印單與常用操作捷徑。
 // @author       better-pegasus-portal
 // @match        https://shop.pegasus.hk/*
@@ -159,6 +159,16 @@ function findNegativeStockMatch(text) {
 }
 
 function highlightNegativeStock() {
+  // 庫存補回正數後要把舊的高亮拿掉
+  document.querySelectorAll("p.pegasus-highlighted").forEach((p) => {
+    if (findNegativeStockMatch(p.textContent || "")) return;
+    p.classList.remove("pegasus-highlighted");
+    p.style.removeProperty("background");
+    p.style.removeProperty("color");
+    p.style.removeProperty("font-weight");
+    p.style.removeProperty("font-size");
+  });
+
   document.querySelectorAll("p:not(.pegasus-highlighted)").forEach((p) => {
     const text = p.textContent || "";
     if (!findNegativeStockMatch(text)) return;
@@ -209,14 +219,6 @@ function addLeadTimeButtons() {
 
     if (!negativeP) return;
 
-    const nameInput = tr.querySelector("td.name .input input");
-    const productName = nameInput ? nameInput.value.trim() : "";
-
-    const skuP = tr.querySelector('td.name p[title="sku"]');
-    const partNumber = skuP ? skuP.textContent.trim() : "";
-
-    const orderNumber = getOrderId();
-
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "pegasus-leadtime-btn";
@@ -240,6 +242,13 @@ function addLeadTimeButtons() {
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
+
+      // 點擊當下才讀，避免使用者改過品名後仍複製舊值
+      const nameInput = tr.querySelector("td.name .input input");
+      const productName = nameInput ? nameInput.value.trim() : "";
+      const skuP = tr.querySelector('td.name p[title="sku"]');
+      const partNumber = skuP ? skuP.textContent.trim() : "";
+      const orderNumber = getOrderId();
 
       // 訂單號在「付款建立」頁是沒有的；不要複製出「#null」
       const prefix = orderNumber ? `#${orderNumber}\n` : "";
@@ -731,11 +740,11 @@ function isSystemProduct(raw) {
 
   // 用 regex 而不是字串 includes：「wifi 6e」本身就包含「wifi 6」，
   // 用字串會被算成兩個訊號，任何寫了 WiFi 6E 的主機板都會被誤判成整機。
+  // windows 11 / win11 也合成一條，避免「Windows 11 (Win11)」自己就湊滿 2 分。
   const mediumSignals = [
-    /windows\s*11/i,
-    /win11/i,
-    /wifi\s*6e?/i,
-    /wifi-\s*7/i,
+    /win(?:dows)?\s*11/i,
+    /wi-?fi\s*6e?/i,
+    /wi-?fi\s*-?\s*7/i,
     /連鍵鼠/,
     /連滑鼠鍵盤/,
     /\bsff\b/i,
@@ -782,7 +791,9 @@ function parseCpuInfo(raw) {
           generation >= 12
             ? "Intel Core 12/13/14代"
             : `Intel Core ${generation}代`,
-        highEnd: /\bi[79]\b/i.test(text),
+        // 用解析到的位數判斷，而不是回頭對整段字串用 \bi[79]\b
+        // （「i714700K」這種無分隔寫法會抓不到）
+        highEnd: intelMatch[1] === "7" || intelMatch[1] === "9",
       };
     }
   }
@@ -849,11 +860,15 @@ function parseGpuInfo(raw) {
   return null;
 }
 
-// 火牛瓦數：先找「850W」這種寫法，找不到再從型號猜（A850G / RM750e / NE850G）。
+// 火牛瓦數：先找「850W」這種寫法（取所有符合項的最大值，避免先寫 12VHPWR 600W
+// 就誤抓 600），找不到再從型號猜（A850G / RM750e / NE850G）。
 // 型號 fallback 只在 350–1500W 的常識區間內接受，避免把 RTX 5080 之類的數字當瓦數。
 function parsePsuWattage(text) {
-  const explicit = text.match(/\b(\d{3,4})\s*W\b/i);
-  if (explicit) return Number(explicit[1]);
+  const explicit = String(text || "").match(/\b(\d{3,4})\s*W\b/gi) || [];
+  const explicitWatts = explicit
+    .map((token) => Number((token.match(/\d{3,4}/) || [0])[0]))
+    .filter((n) => n >= 100 && n <= 2000);
+  if (explicitWatts.length > 0) return Math.max(...explicitWatts);
 
   const model = text.match(/(?:^|[^0-9])(\d{3,4})\s*(?:G|GM|GX|GE|E|X|P|I|TI)\b/i);
   if (model) {
@@ -941,8 +956,9 @@ function isPsuProduct(raw) {
   const strongSignals = /火牛|電源|\bPSU\b|\b80\s*PLUS\b|\bSFX(?:-L)?\b|\bATX\s*3\.1\b/i;
   if (!strongSignals.test(text)) return false;
 
-  // 線材與配件不是火牛本體（12VHPWR 600W 模組線、延長線、支撐架…）
-  if (/線材?|cable|延長|轉接|支撐|支架|貼紙/i.test(text)) return false;
+  // 線材與配件不是火牛本體（12VHPWR 600W 模組線、電源延長線、支撐架…）
+  // 注意：不能只寫「線」（「附壓紋線」「扁線」都在描述火牛本體），要「線材 / 延長線 / 轉接線 / 模組線」這種帶名詞的寫法。
+  if (/線材|cable|延長線|轉接線|模組線|支撐|支架|貼紙/i.test(text)) return false;
 
   const excludeSignals = [
     /主機板/i,
@@ -997,16 +1013,17 @@ function isMotherboardProduct(raw) {
   const hasChipsetWord = CHIPSET_NAME_RE.test(text);
 
   if (!hasBoardWord && !hasChipsetWord) return false;
+
+  // 機箱 / 螢幕 / 路由器就算寫到「主機板」三個字也不是主機板本體
+  // （例：「ASUS A21 M-ATX 機箱 (支援背插主機板)」）
+  if (/機箱|chassis|\bcase\b|顯示器|螢幕|monitor|路由器|router/i.test(text)) return false;
+
   if (hasBoardWord) return true;
 
   // 只有晶片組型號時，排除其他同樣會寫到晶片組字眼的類別。
   // 注意：不要用 isStorageProduct 排除——主機板品名常寫 (4×M.2, 128GB)，
   // 那會讓「B760-F (4×M.2, 128GB)」被誤判成硬碟，主機板檢查就整段失效。
-  return !(
-    isDisplayCardProduct(text) ||
-    isPsuProduct(text) ||
-    /機箱|case|chassis|顯示器|螢幕|monitor|路由器|router/i.test(text)
-  );
+  return !(isDisplayCardProduct(text) || isPsuProduct(text));
 }
 
 function isBtfCase(raw) {
@@ -1211,7 +1228,11 @@ function fastCheckCompatibility(productRows) {
   }
 
   const cpuInfo = cpuInfos[0] || null;
-  const gpuInfo = gpuInfos[0] || null;
+  // 多張顯卡時用「需求最高」那張，否則第二張 5090 會被第一張 3050 蓋掉
+  const gpuInfo =
+    gpuInfos.length > 0
+      ? gpuInfos.reduce((best, next) => (next.minPsu > best.minPsu ? next : best))
+      : null;
   const psuInfo = psuInfos[0] || null;
 
   if (cpuInfo) {
@@ -1253,6 +1274,19 @@ function fastCheckCompatibility(productRows) {
   }
 
   moboInfos.forEach(({ chipset, boardRamTypes }) => {
+    // 主機板標示的規格 vs 訂單內的 RAM（B760M DDR4 板 + DDR5 記憶體這種）
+    if (
+      boardRamTypes.length > 0 &&
+      orderRamTypes.length > 0 &&
+      !boardRamTypes.some((ramType) => orderRamTypes.includes(ramType))
+    ) {
+      addIssue(
+        "memory",
+        `主機板標示為 ${boardRamTypes.join("/")}，但訂單內 RAM 為 ${orderRamTypes.join("/")}，兩者不相容`,
+        [...boardRamTypes, ...orderRamTypes],
+      );
+    }
+
     if (
       chipset.ram &&
       boardRamTypes.length > 0 &&
@@ -1604,7 +1638,7 @@ function extractKeywordsForProduct(rawValue) {
 function highlightKeywords() {
   clearKeywordOverlays();
 
-  const inputs = document.querySelectorAll(".product-list input");
+  const inputs = document.querySelectorAll(".product-list td.name .input input");
   const productRows = [];
   const rowsWithInputs = [];
 
