@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Pegasus Portal
 // @namespace    better-pegasus-portal
-// @version      5.4.7
+// @version      5.4.8
 // @description  Pegasus 後台小工具：硬件相容性提示、關鍵字標籤、GP 計算、地址欄加高、快速印單與常用操作捷徑。
 // @author       better-pegasus-portal
 // @match        https://shop.pegasus.hk/*
@@ -138,16 +138,21 @@ window.addEventListener("resize", schedulePositionUpdate);
 
 // ---------- 一般：高亮負數庫存 ----------
 
-// 「庫存 : -1」才算負數庫存；「代理庫存」與「落貨時庫存」不上色
-const STOCK_SEGMENT_SOURCE = "([^\\s:：|｜]{0,4})庫存\\s*[:：]\\s*(-?\\d+(?:\\.\\d+)?)";
+// 只有「庫存 : -1」這種「標籤就是庫存」的欄位才算；
+// 「代理庫存」「落貨時庫存」「落單前庫存」等任何帶中文前綴的都不上色。
+const STOCK_SEGMENT_SOURCE = "([^\\s:：|｜]{0,6})庫存\\s*[:：]\\s*(-?\\d+(?:\\.\\d+)?)";
+const STOCK_OTHER_LABEL_RE = /(落貨時|落單前|代理)/;
+const CJK_RE = /[\u3400-\u9fff]/;
 
 function findNegativeStockMatch(text) {
   const re = new RegExp(STOCK_SEGMENT_SOURCE, "g");
   const source = String(text || "");
   let match;
   while ((match = re.exec(source))) {
-    const label = match[1] || "";
-    if (label.includes("落貨時") || label.includes("代理")) continue;
+    const label = (match[1] || "").trim();
+    if (STOCK_OTHER_LABEL_RE.test(label)) continue;
+    // 任何中文前綴（未來新增的「XXX庫存」也一樣）都不算「庫存」本欄
+    if (CJK_RE.test(label)) continue;
     if (Number(match[2]) < 0) return match;
   }
   return null;
@@ -157,8 +162,8 @@ function highlightNegativeStock() {
   document.querySelectorAll("p:not(.pegasus-highlighted)").forEach((p) => {
     const text = p.textContent || "";
     if (!findNegativeStockMatch(text)) return;
-    // 同一個元素裡混著「落貨時庫存 / 代理庫存」時不上色，避免連它們一起標記
-    if (/落貨時|代理/.test(text)) return;
+    // 同一個元素裡混著「落單前庫存 / 落貨時庫存 / 代理庫存」時不上色，避免連它們一起標記
+    if (STOCK_OTHER_LABEL_RE.test(text)) return;
     p.classList.add("pegasus-highlighted");
     p.style.setProperty("background", "orange", "important");
     p.style.setProperty("color", "red", "important");
