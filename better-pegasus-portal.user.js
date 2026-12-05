@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Pegasus Portal
 // @namespace    better-pegasus-portal
-// @version      5.4.9
+// @version      5.4.10
 // @description  Pegasus 後台小工具：硬件相容性提示、關鍵字標籤、GP 計算、地址欄加高、快速印單與常用操作捷徑。
 // @author       better-pegasus-portal
 // @match        https://shop.pegasus.hk/*
@@ -1213,6 +1213,13 @@ function fastCheckCompatibility(productRows) {
     .filter(Boolean)
     .sort((a, b) => b.wattage - a.wattage);
 
+  // 品名像火牛但讀不到瓦數（例如只寫型號 TG-650S）→ 之後的提示要說清楚是哪種情況
+  const psuLookalikes = filteredRows.filter(
+    (row) =>
+      /火牛|電源|\bPSU\b|\b80\s*PLUS\b/i.test(row.raw) &&
+      parsePsuWattage(row.raw) === 0,
+  );
+
   const moboRows = filteredRows.filter((row) => isMotherboardProduct(row.raw));
   const moboInfos = moboRows
     .map((row) => ({
@@ -1332,9 +1339,12 @@ function fastCheckCompatibility(productRows) {
     }
   } else if (gpuInfo && !psuInfo) {
     // 有顯卡但抓不到火牛瓦數（沒這行、或品名沒有瓦數）→ 明說，不要靜默放過
+    const lookalike = psuLookalikes[0];
     addIssue(
       "psu",
-      `偵測到顯卡 ${gpuInfo.name}，但找不到可辨識瓦數的火牛，請人工確認電源是否足夠（建議至少 ${gpuInfo.minPsu}W）。`,
+      lookalike
+        ? `偵測到顯卡 ${gpuInfo.name}；訂單有疑似火牛「${String(lookalike.raw).slice(0, 40)}」但品名讀不到瓦數，請補上瓦數（例如 650W）或人工確認（建議至少 ${gpuInfo.minPsu}W）。`
+        : `偵測到顯卡 ${gpuInfo.name}，但找不到可辨識瓦數的火牛，請人工確認電源是否足夠（建議至少 ${gpuInfo.minPsu}W）。`,
       [gpuInfo.name],
     );
   }
