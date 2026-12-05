@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Better Pegasus Portal
 // @namespace    better-pegasus-portal
-// @version      5.4.10
+// @version      5.4.11
 // @description  Pegasus 後台小工具：硬件相容性提示、關鍵字標籤、GP 計算、地址欄加高、快速印單與常用操作捷徑。
 // @author       better-pegasus-portal
 // @match        https://shop.pegasus.hk/*
@@ -947,18 +947,31 @@ function isStorageProduct(raw) {
   return hasInterface && hasCapacity;
 }
 
+/* 電源「線材」不是火牛本體：英規電源線、電源延長線、12VHPWR 模組線… */
+function isPsuCableOrAccessory(raw) {
+  const text = (raw || "").replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  return /線材|cable|電源線|電源供應線|power\s*cord|延長線|轉接線|模組線|插頭|支撐|支架|貼紙/i.test(
+    text,
+  );
+}
+
 function isPsuProduct(raw) {
   const text = (raw || "").replace(/\s+/g, " ").trim();
   if (!text) return false;
 
-  // 電源本體一定有「火牛／電源／PSU／80 PLUS」這類字眼。
-  // 「模組」單獨出現太寬鬆（模組線、模組化機箱都會中），不能當強訊號。
-  const strongSignals = /火牛|電源|\bPSU\b|\b80\s*PLUS\b|\bSFX(?:-L)?\b|\bATX\s*3\.1\b/i;
-  if (!strongSignals.test(text)) return false;
+  // 線材與配件不是火牛本體（12VHPWR 600W 模組線、英規電源線、支撐架…）
+  // 注意：不能只寫「線」（「附壓紋線」「扁線」都在描述火牛本體），要「線材 / 電源線 / 模組線」這種帶名詞的寫法。
+  if (isPsuCableOrAccessory(text)) return false;
 
-  // 線材與配件不是火牛本體（12VHPWR 600W 模組線、電源延長線、支撐架…）
-  // 注意：不能只寫「線」（「附壓紋線」「扁線」都在描述火牛本體），要「線材 / 延長線 / 轉接線 / 模組線」這種帶名詞的寫法。
-  if (/線材|cable|延長線|轉接線|模組線|支撐|支架|貼紙/i.test(text)) return false;
+  // 電源本體一定有「火牛／PSU／80 PLUS」這類字眼；「電源」要排除「電源線」（上面已先擋）。
+  // 「模組」單獨出現太寬鬆（模組線、模組化機箱都會中），不能當強訊號。
+  const strongSignals =
+    /火牛|\bPSU\b|\b80\s*PLUS\b|\bSFX(?:-L)?\b|\bATX\s*3\.1\b|金牌|銀牌|銅牌|白金牌|鉑金|鈦金|\bgold\b|\bplatinum\b|\bbronze\b|\btitanium\b/i;
+  const hasWattageModel = parsePsuWattage(text) > 0;
+  // 「電源」單獨出現要配瓦數才算（避免「電源線」「電源供應」等描述性字眼）
+  const hasPowerWord = /電源/.test(text) && hasWattageModel;
+  if (!strongSignals.test(text) && !hasPowerWord) return false;
 
   const excludeSignals = [
     /主機板/i,
@@ -1213,10 +1226,12 @@ function fastCheckCompatibility(productRows) {
     .filter(Boolean)
     .sort((a, b) => b.wattage - a.wattage);
 
-  // 品名像火牛但讀不到瓦數（例如只寫型號 TG-650S）→ 之後的提示要說清楚是哪種情況
+  // 品名像火牛但讀不到瓦數（例如只寫型號 TG-650S）→ 之後的提示要說清楚是哪種情況。
+  // 電源線本身不算（英規電源線也含「電源」二字，但它不是火牛）。
   const psuLookalikes = filteredRows.filter(
     (row) =>
       /火牛|電源|\bPSU\b|\b80\s*PLUS\b/i.test(row.raw) &&
+      !isPsuCableOrAccessory(row.raw) &&
       parsePsuWattage(row.raw) === 0,
   );
 
@@ -2635,4 +2650,17 @@ const observer = new MutationObserver((mutations) => {
 });
 
 observer.observe(document.body, { childList: true, subtree: true });
-runInit();})();
+runInit();
+
+// 產品名是 <input> 的 value：改字／貼上新名稱不會產生 childList 變動，
+// 只靠上面的 observer 會讓相容性警告停在舊結果（例如剛把火牛換成 750W 卻還在報找不到）。
+document.addEventListener(
+  "input",
+  (ev) => {
+    const el = ev.target;
+    if (!el || !el.closest) return;
+    if (!el.closest(".product-list")) return;
+    scheduleInit();
+  },
+  true,
+);})();
